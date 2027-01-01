@@ -1,0 +1,6 @@
+# Text + visual-memory interface. Original voice/robot requirements remain separate.
+numpy>=1.26,<3
+Pillow>=10,<14
+open_clip_torch>=2.26,<4
+streamlit>=1.40,<2
+opencv-python-headless>=4.9,<5

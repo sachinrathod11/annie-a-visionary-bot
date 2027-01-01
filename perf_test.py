@@ -13,13 +13,13 @@ ESP is NOT required.
 import time
 from functions import listen, speak
 import ollama
+from visual_memory.config import LLM_MODEL
 
 # -----------------------------
 # Test configuration
 # -----------------------------
 
 TEST_TEXT = "Move forward slowly and stop after two seconds."
-LLM_MODEL = "bot_annie"
 
 # -----------------------------
 # Utility

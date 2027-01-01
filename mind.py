@@ -8,6 +8,7 @@ import ollama
 from functions import listen, speak, twist
 import requests
 import time
+from visual_memory.config import LLM_MODEL
 
 # ---- CONFIG ----
 CHK_VOICE = False
@@ -196,7 +197,7 @@ try:
             break
 
         stream = ollama.chat(
-            model='annie_bot',
+            model=LLM_MODEL,
             messages=[{'role': 'user', 'content': USER_PROMPT}],
             stream=True,
         )
@@ -297,4 +298,3 @@ finally:
         twist_api.destroy_node()
     except:
         pass
-    

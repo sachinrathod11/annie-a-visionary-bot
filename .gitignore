@@ -83,3 +83,7 @@ legacy/
 # Misc
 # =========================
 *.deb
+
+# Private camera evidence, SQLite databases, and downloaded vision weights
+data/
+.pytest_cache/

@@ -1,5 +1,20 @@
 # Annie Bot – Architecture Overview
 
+## Visual-memory extension
+
+```text
+Photo / webcam → OpenCLIP image embedding → SQLite + saved JPEG evidence
+Typed question → OpenCLIP text embedding → cosine retrieval → optional ridge reranking
+                                                              ↓
+                       existing Ollama Annie/Mistral model ← retrieved records
+                                      ↓
+                       laptop text answer + evidence images
+                                      ↓
+                         user relevance ratings → regression training
+```
+
+`vision_app.py` is the laptop interface. `visual_memory/capture.py` periodically captures frames. `store.py` persists observations and feedback. `retrieval.py` searches them; `learning.py` trains a relevance scorer; `answers.py` sends evidence to Ollama. `config.py` shares the existing LLM model name across the voice controller and memory app. No visual-memory component sends motor commands. See [setup, evaluation and limitations](docs/VISUAL_MEMORY.md).
+
 ## High-level flow
 
 Mic → Speech Recognition → LLM → Action Parser → ESP → Motors
