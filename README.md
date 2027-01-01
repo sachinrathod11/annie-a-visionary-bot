@@ -1,4 +1,20 @@
-# Annie Bot
+# Annie — A Visionary Bot
+
+This fork extends Annie with **persistent visual memory**, **image/text retrieval**, answers through the **existing Ollama/Mistral model**, and a **feedback-trained regression ranker**. The laptop interface supports uploaded images and camera snapshots; periodic webcam capture runs locally.
+
+Start with the [M1 Mac setup and visual-memory guide](docs/VISUAL_MEMORY.md). The original robotics and voice project is described below. The new memory interface does not require speech or powered motors.
+
+```bash
+python -m pip install -r requirements-vision.txt
+ollama create bot_annie -f models/bot_annie.modelfile
+python -m streamlit run vision_app.py
+```
+
+The first vision operation downloads CLIP weights. Memory images and feedback are saved locally under the ignored `data/` folder. Whole-frame retrieval returns candidate evidence, not verified identity or current whereabouts. The original Annie robot and speech system are upstream work; this fork adds the visual-memory extension.
+
+---
+
+# Original Annie Bot
 
 **Annie** is a playful, voice-controlled differential-drive robot powered by **local LLMs**.  
 She listens to you, talks back using offline text-to-speech, and moves around by sending motion commands to an ESP-based robot.  
@@ -127,7 +143,7 @@ piper-voices/
 ```bash
 cd models
 ollama pull mistral
-ollama create bot_annie -f ./bot_annie_model_file
+ollama create bot_annie -f ./bot_annie.modelfile
 ```
 
 ---

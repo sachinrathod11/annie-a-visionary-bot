@@ -20,7 +20,13 @@ class SimpleTwist:
 MESSAGE = SimpleTwist()
 
 PIPER_MODEL = os.path.expanduser("piper-voices/en_US-hfc_female-medium.onnx")
-model = WhisperModel("small.en", device="cuda", compute_type="float16")
+# Faster-Whisper does not support Apple's MPS backend. M1 Macs use CPU/int8.
+# Set ANNIE_WHISPER_DEVICE=cuda and ANNIE_WHISPER_COMPUTE=float16 for NVIDIA.
+_whisper_device = os.getenv("ANNIE_WHISPER_DEVICE", "cpu")
+model = WhisperModel(
+    "small.en", device=_whisper_device,
+    compute_type=os.getenv("ANNIE_WHISPER_COMPUTE", "float16" if _whisper_device == "cuda" else "int8"),
+)
 
 # List of actions...
 
