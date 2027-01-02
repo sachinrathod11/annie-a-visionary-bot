@@ -12,4 +12,21 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'numpy>=1.26,<3' 'Pillow>=10,<14' 'streamlit>=1.40,<2'
       - run: python -m unittest discover -s tests -v
-      - run: python -m compileall -q visual_memory vision_app.py mind.py functions.py perf_test.py
+      - run: python -m compileall -q visual_memory robotics vision_app.py mind.py functions.py perf_test.py
+      - run: python -m robotics.demo
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        range_sensor: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: arduino-cli config init
+      - run: arduino-cli config add board_manager.additional_urls https://arduino.esp8266.com/stable/package_esp8266com_index.json
+      - run: arduino-cli core update-index
+      - run: arduino-cli core install esp8266:esp8266@3.1.2
+      - run: arduino-cli lib install ArduinoJson@7.4.3 Adafruit_VL53L0X@1.2.5
+      - run: cp "ESP Code/annie_guarded/local_config.example.h" "ESP Code/annie_guarded/local_config.h"
+      - run: arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --build-property compiler.cpp.extra_flags=-DANNIE_HAS_VL53L0X=${{ matrix.range_sensor }} "ESP Code/annie_guarded"

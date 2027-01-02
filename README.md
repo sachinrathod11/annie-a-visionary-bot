@@ -1,16 +1,18 @@
 # Annie — A Visionary Bot
 
-This fork extends Annie with **persistent visual memory**, **image/text retrieval**, answers through the **existing Ollama/Mistral model**, and a **feedback-trained regression ranker**. The laptop interface supports uploaded images and camera snapshots; periodic webcam capture runs locally.
+This fork extends Annie with **live object detection**, **persistent visual memory**, **retrieval-augmented answers**, and a **feedback-trained regression ranker**. It targets CUDA gaming laptops, with a conservative RTX 3050 profile. Background workers keep perception, memory writing and language generation separate.
 
-Start with the [M1 Mac setup and visual-memory guide](docs/VISUAL_MEMORY.md). The original robotics and voice project is described below. The new memory interface does not require speech or powered motors.
+Start with the [RTX 3050 setup, robot demonstration and hardware guide](docs/RTX3050_ROBOT.md). The earlier [memory-only/Mac guide](docs/VISUAL_MEMORY.md) remains available. The original robotics and voice project is described below.
 
 ```bash
-python -m pip install -r requirements-vision.txt
-ollama create bot_annie -f models/bot_annie.modelfile
+python -m pip install -r requirements-robot.txt
+ollama pull qwen2.5:3b
 python -m streamlit run vision_app.py
 ```
 
-The first vision operation downloads CLIP weights. Memory images and feedback are saved locally under the ignored `data/` folder. Whole-frame retrieval returns candidate evidence, not verified identity or current whereabouts. The original Annie robot and speech system are upstream work; this fork adds the visual-memory extension.
+Install CUDA-enabled PyTorch first as described in the guide. Initial use downloads CLIP and detector weights. The UI provides **Observe**, **Recall**, **Feedback & learning**, and **Live robot**. Live robot uses simulated motors/range by default. Guarded ESP8266 firmware enables sensor-gated forward pulses; physical turning remains blocked with forward-only sensing. Memory evidence returns candidate matches, not verified identity/current whereabouts. Private data stays under ignored `data/`.
+
+The original Annie robot and speech system are upstream work; this fork adds perception, memory, feedback ranking and guarded control. `bot_annie` remains an optional LLM; the fast profile defaults to `qwen2.5:3b`. No detector, model or simulation result guarantees collision-free behavior.
 
 ---
 

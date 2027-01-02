@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import hashlib
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -53,7 +54,19 @@ class MemoryStore:
                 CREATE TABLE IF NOT EXISTS rankers (
                     model_id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS robot_events (
+                    id TEXT PRIMARY KEY, observed_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL, payload TEXT NOT NULL,
+                    observation_id TEXT,
+                    FOREIGN KEY(observation_id) REFERENCES observations(id)
+                );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(observations)")}
+            if "metadata" not in columns:
+                db.execute("ALTER TABLE observations ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+            if "image_hash" not in columns:
+                db.execute("ALTER TABLE observations ADD COLUMN image_hash TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
@@ -67,7 +80,7 @@ class MemoryStore:
             db.close()
 
     def add(self, image, embedding, model_id, location, note="", observed_at=None,
-            dedup_seconds=60):
+            dedup_seconds=60, metadata=None):
         location = location.strip()
         if not location:
             raise ValueError("Set a location label before saving an observation.")
@@ -97,9 +110,11 @@ class MemoryStore:
                         return dict(previous), False
             image.convert("RGB").save(path, "JPEG", quality=90)
             try:
-                db.execute("INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+                db.execute("INSERT INTO observations "
+                           "(id,observed_at,location,note,image_path,fingerprint,model_id,embedding,metadata,image_hash) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
                     identifier, timestamp, location, note.strip(), relative,
-                    fingerprint, model_id, json.dumps(vector.tolist()),
+                    fingerprint, model_id, json.dumps(vector.tolist()), json.dumps(metadata or {}), self.image_hash(image),
                 ))
             except Exception:
                 path.unlink(missing_ok=True)
@@ -159,3 +174,33 @@ class MemoryStore:
         with self.connect() as db:
             row = db.execute("SELECT payload FROM rankers WHERE model_id=?", (model_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def locations(self, model_id):
+        with self.connect() as db:
+            return [row[0] for row in db.execute(
+                "SELECT DISTINCT location FROM observations WHERE model_id=? ORDER BY location", (model_id,))]
+
+    @staticmethod
+    def image_hash(image):
+        rgb = image.convert("RGB")
+        return hashlib.sha256(str(rgb.size).encode() + rgb.tobytes()).hexdigest()
+
+    def identical_recent(self, image, model_id, location, note):
+        cutoff = utc_time(datetime.now(timezone.utc) - timedelta(seconds=60))
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM observations WHERE image_hash=? AND model_id=? "
+                "AND location=? AND note=? AND observed_at>=? ORDER BY observed_at DESC LIMIT 1",
+                (self.image_hash(image), model_id, location.strip(), note.strip(), cutoff)).fetchone()
+        return dict(row) if row else None
+
+    def event(self, event_type, payload, observation_id=None):
+        identifier = uuid4().hex
+        with self.connect() as db:
+            db.execute("INSERT INTO robot_events VALUES (?, ?, ?, ?, ?)", (
+                identifier, utc_time(), event_type, json.dumps(payload), observation_id))
+        return identifier
+
+    def events(self, limit=30):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM robot_events ORDER BY observed_at DESC LIMIT ?", (limit,))]

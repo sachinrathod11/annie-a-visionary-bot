@@ -1,6 +1,7 @@
 """Lazy CLIP loading: tests and database tools do not require PyTorch."""
 import os
 from pathlib import Path
+from threading import RLock
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -24,24 +25,31 @@ class ClipEncoder:
         import torch
 
         self.torch = torch
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        requested = device or os.getenv("ANNIE_DEVICE", "auto")
+        self.device = ("cuda" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
+        if self.device.startswith("cuda") and not torch.cuda.is_available():
+            raise RuntimeError("CUDA requested but unavailable. Install a CUDA-enabled PyTorch build or select cpu.")
+        self.lock = RLock()
         cache = Path(os.getenv("ANNIE_MODEL_CACHE", "data/model-cache"))
         cache.mkdir(parents=True, exist_ok=True)
         self.model, _, self.preprocess = open_clip.create_model_and_transforms(
             CLIP_MODEL, pretrained=CLIP_WEIGHTS, device=self.device,
-            cache_dir=str(cache),
+            cache_dir=str(cache), precision="fp16" if self.device.startswith("cuda") else "fp32",
         )
         self.model.eval()
         self.tokenize = open_clip.get_tokenizer(CLIP_MODEL)
 
     def image(self, image: Image.Image) -> np.ndarray:
-        with self.torch.inference_mode():
-            value = self.model.encode_image(
-                self.preprocess(image).unsqueeze(0).to(self.device)
-            )
-        return value[0].float().cpu().numpy()
+        return self.images([image])[0]
+
+    def images(self, images) -> np.ndarray:
+        """One bounded batch for a frame and a few object crops."""
+        with self.lock, self.torch.inference_mode():
+            batch = self.torch.stack([self.preprocess(image) for image in images]).to(self.device)
+            value = self.model.encode_image(batch)
+        return value.float().cpu().numpy()
 
     def text(self, text: str) -> np.ndarray:
-        with self.torch.inference_mode():
+        with self.lock, self.torch.inference_mode():
             value = self.model.encode_text(self.tokenize([text]).to(self.device))
         return value[0].float().cpu().numpy()
