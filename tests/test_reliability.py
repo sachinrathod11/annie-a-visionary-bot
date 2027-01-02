@@ -211,9 +211,11 @@ class GPUMemoryTests(unittest.TestCase):
         self.assertTrue(torch.cuda.is_available(), "CUDA was requested but is unavailable")
         encoder = ClipEncoder("cuda")
         output = encoder.images([Image.new("RGB", (224, 224))])
+        text = encoder.text("a chair")
         self.assertTrue(np.isfinite(output).all())
+        self.assertTrue(np.isfinite(text).all())
         self.assertEqual(encoder.device, "cuda", "Unexpected CPU fallback during real GPU validation")
-        self.assertEqual(output.shape[1], len(encoder.text("a chair")))
+        self.assertEqual(output.shape[1], len(text))
 
 
 class HybridSearchAndCleanupTests(unittest.TestCase):
