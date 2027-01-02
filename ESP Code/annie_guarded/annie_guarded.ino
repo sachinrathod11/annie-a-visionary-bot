@@ -102,8 +102,7 @@ void setup() {
   if (sensorReady) sensorReady = rangeSensor.startRangeContinuous(50);
 #endif
   WiFi.softAP(ANNIE_WIFI_SSID, ANNIE_WIFI_PASSWORD);
-  const char* headers[] = {"X-Annie-Key"};
-  server.collectHeaders(headers, 1);
+  server.collectHeaders("X-Annie-Key");
   server.on("/status", HTTP_GET, []() { if (authorized()) { guardTick(); replyStatus(); } });
   server.on("/stop", HTTP_POST, []() {
     if (!authorized()) return;
