@@ -53,8 +53,8 @@ def warmup_status():
             st.info("Preparing CLIP weights… First use may download the model.")
         else:
             try:
-                future.result()
-                st.success("Memory encoder ready")
+                device = future.result()
+                st.success(f"Memory encoder ready ({device})")
             except Exception as error:
                 st.error(str(error))
 

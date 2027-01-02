@@ -19,6 +19,8 @@ from robotics.runtime import RobotSession
 from robotics.transport import GuardedESP, SimulatedRobot
 from visual_memory.answers import chat, describe_scene
 from visual_memory.jobs import Generation
+from visual_memory.jobs import remember
+from visual_memory.config import EMBEDDING_ID
 from visual_memory.store import MemoryStore
 
 
@@ -78,6 +80,16 @@ class PipelineTests(unittest.TestCase):
             slot.put(Frame(sequence, 0, None))
         self.assertEqual(slot.after(-1, timeout=0).sequence, 99)
         self.assertIsNone(slot.after(99, timeout=0))
+
+    def test_identical_manual_observation_skips_model_inference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = MemoryStore(directory)
+            image = Image.new("RGB", (32, 32), "red")
+            original, _ = store.add(image, [1, 0], EMBEDDING_ID, "Lab", "red item")
+            with patch("visual_memory.jobs.get_encoder", side_effect=AssertionError("must not encode")):
+                row, created, duration = remember(directory, image, "Lab", "red item")
+            self.assertFalse(created)
+            self.assertEqual(row["id"], original["id"])
 
     def test_scene_gate_precedes_embedding_and_notices_color_changes(self):
         gate = SceneGate(minimum_interval=2, maximum_interval=30)
