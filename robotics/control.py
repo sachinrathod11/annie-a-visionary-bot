@@ -39,7 +39,7 @@ class SafetyController:
             return Decision(reason="emergency_stop")
         if not armed:
             return Decision(reason="disarmed")
-        if task not in ("forward", "face"):
+        if task not in ("forward", "face", "left", "right", "backward"):
             return Decision(reason="observing")
         if frame_at is None or not 0 <= now - frame_at <= self.freshness:
             return Decision(reason="stale_perception")
@@ -54,6 +54,10 @@ class SafetyController:
         # A forward-only sensor cannot establish side clearance while rotating.
         if reading.coverage != "surround":
             return Decision(reason="turn_clearance_unavailable")
+        if task in ("left", "right"):
+            return Decision(angular=.2 if task == "left" else -.2, reason="manual_" + task)
+        if task == "backward":
+            return Decision(linear=-.15, reason="manual_backward")
         candidates = [d for d in detections if d.label.casefold() == target.casefold()]
         if not candidates:
             return Decision(reason="target_lost")

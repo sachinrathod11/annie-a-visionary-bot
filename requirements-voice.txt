@@ -1,0 +1,15 @@
+# Tested speech stack for Python 3.11/3.12; CUDA PyTorch remains installed separately.
+setuptools==80.9.0
+numpy==2.2.6
+scipy==1.15.3
+faster-whisper==1.2.1
+ctranslate2==4.6.0
+sounddevice==0.5.2
+noisereduce==3.0.3
+librosa==0.11.0
+numba==0.61.2
+llvmlite==0.44.0
+huggingface-hub==0.30.2
+tokenizers==0.21.4
+av==15.0.0
+ollama==0.5.1

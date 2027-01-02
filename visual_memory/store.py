@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -81,6 +82,8 @@ class MemoryStore:
 
     def add(self, image, embedding, model_id, location, note="", observed_at=None,
             dedup_seconds=60, metadata=None):
+        if os.getenv("ANNIE_RETENTION_DAYS"):
+            self.prune(int(os.environ["ANNIE_RETENTION_DAYS"]))
         location = location.strip()
         if not location:
             raise ValueError("Set a location label before saving an observation.")
@@ -204,3 +207,39 @@ class MemoryStore:
         with self.connect() as db:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM robot_events ORDER BY observed_at DESC LIMIT ?", (limit,))]
+
+    def delete(self, identifier):
+        """Delete an observation and descendant crops; preserve event records without image links."""
+        paths = []
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = [dict(row) for row in db.execute("SELECT id,image_path,metadata FROM observations")]
+            selected = {identifier} if any(row["id"] == identifier for row in rows) else set()
+            while True:
+                children = {row["id"] for row in rows if json.loads(row["metadata"]).get("parent_id") in selected}
+                if children <= selected:
+                    break
+                selected |= children
+            for row in rows:
+                if row["id"] not in selected:
+                    continue
+                db.execute("DELETE FROM feedback WHERE observation_id=?", (row["id"],))
+                db.execute("UPDATE robot_events SET observation_id=NULL WHERE observation_id=?", (row["id"],))
+                db.execute("DELETE FROM observations WHERE id=?", (row["id"],))
+                path = (self.root / row["image_path"]).resolve()
+                if path.is_relative_to(self.images.resolve()):
+                    paths.append(path)
+            # Ranking fitted to deleted labels must not survive deletion of those labels.
+            if selected:
+                db.execute("DELETE FROM rankers")
+        for path in paths:
+            path.unlink(missing_ok=True)
+        return len(selected)
+
+    def prune(self, days, dry_run=False):
+        if not 1 <= days <= 36500:
+            raise ValueError("Retention must be at least one day.")
+        cutoff = utc_time(datetime.now(timezone.utc) - timedelta(days=days))
+        with self.connect() as db:
+            ids = [row[0] for row in db.execute("SELECT id FROM observations WHERE observed_at<?", (cutoff,))]
+        return len(ids) if dry_run else sum(self.delete(identifier) for identifier in ids)

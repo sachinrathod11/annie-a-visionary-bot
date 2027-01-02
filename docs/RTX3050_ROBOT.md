@@ -1,5 +1,7 @@
 # Annie perception and robot control — RTX 3050 profile
 
+For the voice/GPU/search audit fixes, updated entry point and pinned speech installation, see [Reliability audit and retest](RELIABILITY_AUDIT.md). The voice entry point defaults to simulation; the old `/twist` sender no longer runs there.
+
 The target is a gaming laptop/PC with an NVIDIA RTX 3050, including its 4 GB VRAM variant. The software selects CUDA when available and keeps the primary models small. Actual latency and VRAM headroom must be measured on that machine; CPU verification is not an RTX benchmark.
 
 ## What this version does

@@ -1,5 +1,7 @@
 # Annie — A Visionary Bot
 
+**Reliability update:** simple voice commands now use fixed rules, stop interrupts motion/chat, and voice can read the active camera session. GPU memory has dtype checks/CPU recovery; photo search also uses notes/detector labels. See [the audit fixes and exact retest steps](docs/RELIABILITY_AUDIT.md). These changes require local GPU/microphone validation; physical turns remain restricted by sensor coverage.
+
 This fork extends Annie with **live object detection**, **persistent visual memory**, **retrieval-augmented answers**, and a **feedback-trained regression ranker**. It targets CUDA gaming laptops, with a conservative RTX 3050 profile. Background workers keep perception, memory writing and language generation separate.
 
 Start with the [RTX 3050 setup, robot demonstration and hardware guide](docs/RTX3050_ROBOT.md). The earlier [memory-only/Mac guide](docs/VISUAL_MEMORY.md) remains available. The original robotics and voice project is described below.
@@ -118,7 +120,7 @@ No additional system libraries are required on Windows.
 
 ---
 
-## 🔊 Piper TTS (External Binary – Required)
+## 🔊 Piper TTS (Optional: `--speak`)
 
 Download Piper manually from:  
 https://github.com/rhasspy/piper/releases
@@ -127,7 +129,7 @@ Place the extracted `piper/` directory inside the project root.
 
 ---
 
-## 🎙️ Piper Voice Models (Required)
+## 🎙️ Piper Voice Models (Optional: `--speak`)
 
 Download a voice model from:  
 https://github.com/rhasspy/piper/blob/master/VOICES.md
@@ -156,19 +158,19 @@ ollama create bot_annie -f ./bot_annie.modelfile
 python mind.py
 ```
 
+This now starts microphone input with text output and simulated motion. Use `python mind.py --text` for typed commands, `--camera 0` to share live vision, and `--speak` for optional Piper output. Physical operation requires explicit `--real`, guarded firmware, valid sensor data and arming. See the reliability guide before connecting hardware.
+
 ---
 
 ## 📡 ESP Setup
 
-- **Wi-Fi SSID:** Annie  
-- **Password:** 12345678  
+Copy the chosen sketch's `local_config.example.h` to ignored `local_config.h`. Set unique Wi-Fi credentials and a robot key; there is no published shared password. Use `annie_guarded` for sensor-gated operation. The legacy `bot_annie2` sketch is bench-only with motion disabled by default.
 
 ---
 
 ## ⏹ Stopping Annie
 
-Press `CTRL + Z` or  `CTRL + C` on linux
-Press `CTRL + C` on windows
+Use `stop` to latch the application stop, `/bye` to stop and exit, or `CTRL + C` to close the program. Do not use process suspension (`CTRL + Z`) as a stop mechanism. Voice stop includes recognition latency; use the physical emergency/power stop when needed.
 
 ---
 

@@ -107,6 +107,20 @@ def run():
             with st.expander(f"{row['observed_at']} · {row['location']} · {row['id'][:8]}"):
                 st.image(str(store.root / row["image_path"]), width=400)
                 st.text(row["note"] or "No user note")
+                confirm = st.checkbox("Confirm deleting this observation and its crops", key="confirm-"+row["id"])
+                if st.button("Delete observation", key="delete-"+row["id"], disabled=not confirm):
+                    store.delete(row["id"])
+                    st.session_state.pop("search_result", None)
+                    st.rerun()
+        with st.expander("Image cleanup"):
+            days = st.number_input("Remove observations older than this many days", min_value=1, value=30)
+            st.caption(f"{store.prune(int(days), dry_run=True)} observations currently qualify. "
+                       "Event logs remain; deleted image links and ratings are removed.")
+            confirm_cleanup = st.checkbox("Confirm deleting old observations")
+            if st.button("Clean up old images", disabled=not confirm_cleanup):
+                store.prune(int(days))
+                st.session_state.pop("search_result", None)
+                st.rerun()
         st.caption("For periodic capture, run python -m visual_memory.capture --location 'Study area' locally.")
 
     with recall:
@@ -118,6 +132,7 @@ def run():
             threshold = st.slider("Minimum visual similarity", 0.0, 0.5, 0.20, 0.01)
             use_feedback = st.checkbox("Use trained ranking when available", value=True)
             use_llm = st.checkbox("Ask language model to summarize evidence", value=True)
+            candidates = st.checkbox("Include uncertain candidates below the visual threshold", value=False)
             existing = st.session_state.get("search_result", {}).get("generation")
             submit = st.form_submit_button("Search memories", type="primary",
                 disabled=existing is not None and not existing.snapshot()[2])
@@ -127,10 +142,11 @@ def run():
                 with st.spinner("Retrieving observations…"):
                     results = search(store, encoder(), question, min_similarity=threshold,
                                      location=None if place == "All locations" else place,
-                                     use_feedback=use_feedback)
+                                     use_feedback=use_feedback, include_candidates=candidates)
                 st.session_state.search_result = {
                     "question": question, "results": results,
-                    "generation": Generation(answer, question, results, model=model, backend=backend) if use_llm else None,
+                    "generation": Generation(answer, question, [r for r in results if r["qualified"]],
+                                             model=model, backend=backend) if use_llm else None,
                 }
             except Exception as error:
                 st.error(f"Search failed: {error}")
@@ -146,6 +162,9 @@ def run():
                     left.image(str(store.root / row["image_path"]))
                     with right:
                         st.write(f"**Possible match · {row['location']}**")
+                        if not row.get("qualified", True):
+                            st.warning("Unverified candidate below threshold; excluded from the language answer.")
+                        st.caption("Evidence source: " + ", ".join(row.get("match_sources", ["image"])))
                         st.text(f"Observed: {row['observed_at']}\nEvidence ID: {row['id']}")
                         st.write(row["note"] or "No description supplied. Check the saved image.")
                         metadata = json.loads(row.get("metadata", "{}"))

@@ -1,152 +1,133 @@
-from datetime import datetime
-import subprocess
-from time import sleep
-import sounddevice as sd
-import numpy as np
-import subprocess
+"""Optional audio helpers. Imports never open devices or download models."""
+from functools import lru_cache
 import os
-from faster_whisper import WhisperModel
-import tempfile
-import scipy.io.wavfile as wav
-import re
-import noisereduce as nr
+from pathlib import Path
 import platform
+import re
+import subprocess
+from threading import Event, Lock
+import time
+import numpy as np
+
 
 class SimpleTwist:
     def __init__(self):
-        self.linear = type("vec", (), {"x": 0.0, "y": 0.0, "z": 0.0})()
-        self.angular = type("vec", (), {"x": 0.0, "y": 0.0, "z": 0.0})()
+        self.linear = type("vec", (), {"x": 0., "y": 0., "z": 0.})()
+        self.angular = type("vec", (), {"x": 0., "y": 0., "z": 0.})()
+
 
 MESSAGE = SimpleTwist()
+_tts_lock, _tts_process = Lock(), None
 
-PIPER_MODEL = os.path.expanduser("piper-voices/en_US-hfc_female-medium.onnx")
-# Faster-Whisper does not support Apple's MPS backend. M1 Macs use CPU/int8.
-# Set ANNIE_WHISPER_DEVICE=cuda and ANNIE_WHISPER_COMPUTE=float16 for NVIDIA.
-_whisper_device = os.getenv("ANNIE_WHISPER_DEVICE", "cpu")
-model = WhisperModel(
-    "small.en", device=_whisper_device,
-    compute_type=os.getenv("ANNIE_WHISPER_COMPUTE", "float16" if _whisper_device == "cuda" else "int8"),
-)
 
-# List of actions...
+@lru_cache(maxsize=1)
+def get_whisper_model():
+    from faster_whisper import WhisperModel
+    device = os.getenv("ANNIE_WHISPER_DEVICE", "cpu")
+    return WhisperModel("small.en", device=device,
+        compute_type=os.getenv("ANNIE_WHISPER_COMPUTE", "float16" if device == "cuda" else "int8"),
+        download_root=os.getenv("ANNIE_SPEECH_CACHE", "data/speech-models"))
+
+
+def transcribe_audio(audio, samplerate=16000):
+    if samplerate != 16000:
+        raise ValueError("Speech audio must be sampled at 16 kHz.")
+    samples = np.asarray(audio).flatten()
+    samples = samples.astype(np.float32) / 32768 if samples.dtype.kind in "iu" else samples.astype(np.float32)
+    if not len(samples) or not np.isfinite(samples).all() or np.max(np.abs(samples)) < 1e-7:
+        return ""
+    if os.getenv("ANNIE_NOISE_REDUCTION", "1") == "1":
+        import noisereduce as nr
+        samples = nr.reduce_noise(y=samples, sr=samplerate)
+    samples = np.clip(np.nan_to_num(samples), -1, 1).astype(np.float32)
+    segments, _ = get_whisper_model().transcribe(samples, language="en")
+    return " ".join(segment.text for segment in segments).strip()
 
 
 def idle():
-    MESSAGE.linear.x = 0.0
-    MESSAGE.linear.y = 0.0
-    MESSAGE.linear.z = 0.0
-
-    MESSAGE.angular.x = 0.0
-    MESSAGE.angular.y = 0.0
-    MESSAGE.angular.z = 0.0
+    MESSAGE.linear.x = MESSAGE.angular.z = 0.
 
 
-############################################################
-
-def twist(x: float, z: float, time: float):
-    '''Moves the bot in the specified linear x and angular z direction for the specified time. The bot will move infinitely if time is negative.'''
-    """
-    SIMULATION-ONLY:
-    Used when SIM=True or ESP is unreachable.
-    Currently unused in normal ESP operation.
-    """
-
-    MESSAGE.linear.x = x
-    MESSAGE.linear.y = 0.0
-    MESSAGE.linear.z = 0.0
-
-    MESSAGE.angular.x = 0.0
-    MESSAGE.angular.y = 0.0
-    MESSAGE.angular.z = z
-    
-
-    if time < 0:
-        return
-    
-    sleep(time)
-
-    idle()
+def twist(x, z, duration, stop_event=None):
+    """Bounded simulation compatibility helper; never contacts hardware."""
+    if not 0 <= duration <= 5:
+        raise ValueError("Simulation duration must be between zero and five seconds.")
+    MESSAGE.linear.x, MESSAGE.angular.z = x, z
+    try:
+        (stop_event or Event()).wait(duration)
+    finally:
+        idle()
 
 
-def play_beep(frequency=1000, duration=0.2, samplerate=16000):
-    """Play a beep sound"""
-    t = np.linspace(0, duration, int(samplerate * duration), endpoint=False)
-    wave = 0.5 * np.sin(2 * np.pi * frequency * t)
-    sd.play(wave, samplerate)
+def play_beep(frequency=880, duration=.15, samplerate=16000):
+    import sounddevice as sd
+    t = np.arange(int(duration * samplerate)) / samplerate
+    sd.play(.3 * np.sin(2 * np.pi * frequency * t), samplerate)
     sd.wait()
 
 
-
-def listen(show=True) -> str:
-    duration = 5
-    samplerate = 16000
-
-    play_beep(frequency=880, duration=0.25)
-
-    print("\rListening...", end="", flush=True)
-
-    # Record
-    audio = sd.rec(int(duration * samplerate), samplerate=samplerate, channels=1, dtype='int16')
-    sd.wait()
-
-    # Convert to float32 for processing
-    audio_float = audio.astype(np.float32)
-
-    # Apply noise reduction
-    reduced = nr.reduce_noise(y=audio_float.flatten(), sr=samplerate)
-
-    # Save to temp wav
-    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmpfile:
-        wav.write(tmpfile.name, samplerate, reduced.astype(np.int16))  # convert back to int16
-        tmp_path = tmpfile.name
-
-    # Transcribe
-    segments, _ = model.transcribe(tmp_path)
-    text = " ".join([seg.text for seg in segments]).strip()
-
-    text = re.sub(r"[^a-zA-Z0-9 ,.\[\]\-_]", "", text)
-
+def listen(show=True):
+    """One utterance ending after a pause, not a fixed five-second recording."""
+    import sounddevice as sd
+    from voice.audio import Segmenter
+    segmenter, ready, captured = Segmenter(), Event(), []
+    def callback(indata, frames, timing, status):
+        utterance = segmenter.feed(indata[:, 0].copy())
+        if utterance is not None and not captured:
+            captured.append(utterance)
+            ready.set()
+    with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=640, callback=callback):
+        ready.wait(12)
+    text = transcribe_audio(captured[0]) if captured else ""
     if show and text:
-        print("\rYOU:", end=" ")
-        print("\033[92m" + text + "\033[0m \n")
-
+        print("YOU:", text)
     return text
 
-    
-def speak(text: str):
-    if not text or not text.strip():
-        return
 
-    print("\033[94m" + text + "\033[0m")
-
-    allowed_chars = re.compile(r'[^a-zA-Z0-9 .,!?\'\"]')
-    filtered = allowed_chars.sub('', text)
-
-    if not filtered.strip():
-        print("No speakable content after filtering")
-        return
-
+def cancel_speech():
+    with _tts_lock:
+        if _tts_process is not None and _tts_process.poll() is None:
+            _tts_process.terminate()
     try:
+        import sounddevice as sd
+        sd.stop()
+    except (ImportError, OSError):
+        pass
 
-        if platform.system() == "Windows":
-            PIPER_BIN = os.path.abspath("piper/piper.exe")
-        else:
-            PIPER_BIN = os.path.abspath("piper/piper")
-        process = subprocess.Popen(
-            [PIPER_BIN , "--model", PIPER_MODEL, "--output-raw", "--length-scale", "1.1"]
-,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        )
 
-        process.stdin.write(filtered.encode("utf-8"))
-        process.stdin.close()
-
-        audio = process.stdout.read()
-        process.wait()
-
-        audio_data = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
-        sd.play(audio_data, samplerate=22050)
-        sd.wait()
-
-    except Exception as e:
-        print("Piper TTS error:", e)
+def speak(text, stop_event=None):
+    global _tts_process
+    import sounddevice as sd
+    stop_event = stop_event or Event()
+    filtered = re.sub(r"[^a-zA-Z0-9 .,!?\'\"]", "", text)
+    if not filtered.strip() or stop_event.is_set():
+        return
+    binary = Path("piper/piper.exe" if platform.system() == "Windows" else "piper/piper").resolve()
+    model = os.getenv("ANNIE_PIPER_MODEL", "piper-voices/en_US-hfc_female-medium.onnx")
+    process = subprocess.Popen([str(binary), "--model", model, "--output-raw"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with _tts_lock:
+        _tts_process = process
+    try:
+        if stop_event.is_set():
+            process.terminate()
+            return
+        audio, error = process.communicate(filtered.encode(), timeout=30)
+        if process.returncode and not stop_event.is_set():
+            raise RuntimeError("Piper failed: " + error.decode(errors="replace")[:300])
+        if stop_event.is_set():
+            return
+        samples = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768
+        sd.play(samples, samplerate=22050)
+        until = time.monotonic() + len(samples) / 22050
+        while time.monotonic() < until and not stop_event.wait(.02):
+            pass
+        if stop_event.is_set():
+            sd.stop()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        with _tts_lock:
+            if _tts_process is process:
+                _tts_process = None

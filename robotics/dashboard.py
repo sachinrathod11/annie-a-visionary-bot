@@ -47,6 +47,10 @@ def live_status():
                f"Static frames skipped: {state['skipped_static']} · Status: {state['status']}")
     if state["errors"]:
         st.error(" / ".join(state["errors"]))
+    if state.get("memory_error"):
+        st.warning("Memory recording is unavailable; perception/control remain active. " + state["memory_error"])
+    if state.get("memory_fallback"):
+        st.warning("Memory encoder is using CPU after a GPU failure: " + state["memory_fallback"])
     if state.get("stop_error"):
         st.warning("Robot connection/stop error: " + state["stop_error"])
 
@@ -122,6 +126,8 @@ def render_live(directory):
             except Exception as error:
                 st.error(str(error))
         live_status()
+        from voice.dashboard import render_voice
+        render_voice(session)
         st.caption("Forward-only range coverage blocks turning. Missing/stale range or perception blocks motion. "
                    "Snapshot descriptions never authorize a motor command.")
         with st.expander("Optional vision-language explanation (extra VRAM and latency)"):
