@@ -32,6 +32,8 @@ python -m scripts.check_audio_stack
 
 Windows sounddevice wheels include PortAudio; enable microphone access in Windows privacy settings and select a working default input device. On Linux, install `libportaudio2` with your OS package manager. The import diagnostic checks native/Python dependencies and mocked preprocessing; it does not record audio, download a Whisper model, or measure recognition accuracy. Typed commands and image functions do not require the optional speech stack.
 
+Fresh Windows CI reproduced `ModuleNotFoundError: No module named 'pkg_resources'` inside CTranslate2's Windows loader with newer setuptools. The speech requirements pin setuptools 80.9.0 for that compatibility dependency. Linux headless CI starts PulseAudio explicitly; desktop Linux also needs a functioning audio service, not just the Python package.
+
 ## First repeat the failed commands without an LLM
 
 ```bash

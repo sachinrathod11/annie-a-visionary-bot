@@ -26,7 +26,9 @@ jobs:
         with:
           python-version: '3.12'
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 pulseaudio
+      - if: runner.os == 'Linux'
+        run: pulseaudio --start --exit-idle-time=-1
       - run: python -m pip install -r requirements-voice.txt
       - run: python -m pip check
       - run: python -m scripts.check_audio_stack
