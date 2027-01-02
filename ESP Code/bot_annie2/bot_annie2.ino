@@ -1,198 +1,102 @@
+// Legacy eyes/motor BENCH sketch. Use annie_guarded for sensor-gated operation.
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-
+#include <ArduinoJson.h>
 #include <MD_MAX72xx.h>
 #include <SPI.h>
+#include <math.h>
 #include "MD_RobotEyes.h"
+#include "local_config.h"
 
-// -------------------- MOTOR DEFINES --------------------
-#define ENA   14  // speed control motor Right  (GPIO14, D5)
-#define ENB   12  // speed control motor Left   (GPIO12, D6)
-#define IN_1  15  // L298N IN1 Right motor     (GPIO15, D8)
-#define IN_2  13  // L298N IN2 Right motor     (GPIO13, D7)
-#define IN_3  2   // L298N IN3 Left motor      (GPIO2,  D4)
-#define IN_4  0   // L298N IN4 Left motor      (GPIO0,  D3)
-
-// -------------------- WIFI CONFIG --------------------
-const char* SSID = "Annie";
-const char* PASS = "12345678";
+constexpr int ENA=14, ENB=12, R1=15, R2=13, L1=2, L2=0;
 ESP8266WebServer server(80);
+MD_MAX72XX matrices(MD_MAX72XX::FC16_HW, 4, 5, 16, 2);
+MD_RobotEyes eyes;
+bool moving=false;
+uint32_t deadline=0, blinkAt=0;
+bool blink=false;
 
-// -------------------- MOTION VARIABLES --------------------
-float lin = 0.0, ang = 0.0, secondsMoving = 0.0;
-long  lin_i = 0, ang_i = 0;
-int   leftSpeed = 0, rightSpeed = 0;
-int   leftVal = 0, rightVal = 0;
-
-// -------------------- EYES CONFIG --------------------
-#define HARDWARE_TYPE MD_MAX72XX::FC16_HW  
-#define MAX_DEVICES   2   // two matrices side by side
-#define DATA_PIN 4   // D2 -> DIN
-#define CLK_PIN  5   // D1 -> CLK
-#define CS_PIN   16  // D0 -> CS/LOAD
-
-MD_MAX72XX M(HARDWARE_TYPE, DATA_PIN, CLK_PIN, CS_PIN, MAX_DEVICES);
-MD_RobotEyes E;
-
-// we only care about Neutral + Blink loop
-const MD_RobotEyes::emotion_t BLINK_SEQ[] = { MD_RobotEyes::E_NEUTRAL, MD_RobotEyes::E_BLINK };
-uint8_t blinkIndex = 0;
-uint32_t lastBlinkTime = 0;
-uint16_t blinkInterval = 2000;  // every 2 sec blink
-
-// -------------------- SETUP --------------------
-void setup() {
-  Serial.begin(9600);
-  Serial.println("\nESP8266 Differential Drive + Eyes");
-
-  // --- Motor pins ---
-  pinMode(ENA,   OUTPUT);
-  pinMode(ENB,   OUTPUT);
-  pinMode(IN_1,  OUTPUT);
-  pinMode(IN_2,  OUTPUT);
-  pinMode(IN_3,  OUTPUT);
-  pinMode(IN_4,  OUTPUT);
-  analogWriteRange(1023);
-  analogWriteFreq(1000);
-
-  // --- WiFi AP ---
-  WiFi.softAP(SSID, PASS);
-  Serial.print("AP IP: ");
-  Serial.println(WiFi.softAPIP());
-
-  // --- HTTP Handlers ---
-  server.on("/", HTTP_GET, []() {
-    String html = R"rawliteral(
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>ESP8266 Robot Control</title>
-        <style>
-          body { font-family: Arial; text-align: center; margin-top: 40px; }
-          button { width: 100px; height: 60px; margin: 10px; font-size: 18px; }
-        </style>
-        <script>
-          function sendCommand(lin, ang, dur) {
-            fetch("/twist", {
-              method: "POST",
-              headers: { "Content-Type": "text/plain" },
-              body: "[" + lin + "," + ang + "," + dur + "]"
-            });
-          }
-        </script>
-      </head>
-      <body>
-        <h2>ESP8266 Motor Control</h2>
-        <div>
-          <button onclick="sendCommand(1.0,0.0,1.5)">Forward</button><br>
-          <button onclick="sendCommand(0.0,-1.0,1)">Left</button>
-          <button onclick="sendCommand(0.0,1.0,1)">Right</button><br>
-          <button onclick="sendCommand(-1.0,0.0,1.5)">Backward</button><br>
-          <button onclick="sendCommand(0.0,0.0,0.1)">Stop</button>
-        </div>
-      </body>
-      </html>
-    )rawliteral";
-    server.send(200, "text/html", html);
-  });
-
-  server.on("/twist", HTTP_POST, []() {
-    String body = server.arg("plain");
-    Serial.print("Received: "); Serial.println(body);
-    if (processCommandString(body)) {
-      server.send(200, "text/plain", "OK");
-    } else {
-      server.send(400, "text/plain", "BadCommand");
-    }
-  });
-
-  server.begin();
-  Serial.println("HTTP server started");
-
-  // --- Eyes ---
-  M.begin();
-  E.begin(&M);
-  E.setAnimation(MD_RobotEyes::E_NEUTRAL, true);  // start neutral
+void stopMotors() {
+  analogWrite(ENA,0); analogWrite(ENB,0);
+  digitalWrite(R1,LOW); digitalWrite(R2,LOW);
+  digitalWrite(L1,LOW); digitalWrite(L2,LOW);
+  moving=false;
 }
 
-// -------------------- LOOP --------------------
-void loop() {
-  server.handleClient();
-
-  // keep eyes animation alive
-  E.runAnimation();
-
-  // handle blinking every few seconds
-  if (millis() - lastBlinkTime > blinkInterval) {
-    blinkIndex = (blinkIndex + 1) % 2;  // toggle between Neutral & Blink
-    E.setAnimation(BLINK_SEQ[blinkIndex], true);
-    lastBlinkTime = millis();
+bool authorized() {
+  if (strlen(ANNIE_ROBOT_KEY)<16 || strncmp(ANNIE_ROBOT_KEY,"CHANGE-",7)==0 ||
+      server.header("X-Annie-Key")!=ANNIE_ROBOT_KEY) {
+    server.send(401,"application/json","{\"error\":\"unauthorized\"}"); return false;
   }
-}
-
-// -------------------- MOTOR FUNCTIONS --------------------
-bool processCommandString(String s) {
-  s.trim();
-  if (!s.startsWith("[") || !s.endsWith("]")) return false;
-  s = s.substring(1, s.length()-1);
-  s.trim();
-
-  int c1 = s.indexOf(',');
-  int c2 = s.indexOf(',', c1+1);
-  if (c1 < 0 || c2 < 0) return false;
-
-  lin = s.substring(0, c1).toFloat();
-  ang = s.substring(c1+1, c2).toFloat();
-  secondsMoving = s.substring(c2+1).toFloat();
-
-  Serial.printf("Parsed lin=%.2f, ang=%.2f, dur=%.2f\n", lin, ang, secondsMoving);
-  doMove();
   return true;
 }
 
-void doMove() {
-  // clamp inputs
-  lin = constrain(lin, -2.0, 2.0);
-  ang = constrain(ang, -2.0, 2.0);
+void setMotor(int enable,int first,int second,float value) {
+  digitalWrite(first,value>0 ? HIGH:LOW);
+  digitalWrite(second,value<0 ? HIGH:LOW);
+  // Proportional PWM, with no unconditional 78% minimum.
+  analogWrite(enable,(int)(constrain(fabsf(value),0.f,1.f)*1023));
+}
 
-  // scale
-  lin_i = (long)(lin * 1000.0);
-  ang_i = (long)(ang * 1000.0);
+void setup() {
+  for (int pin:{ENA,ENB,R1,R2,L1,L2}) pinMode(pin,OUTPUT);
+  analogWriteRange(1023); analogWriteFreq(1000); stopMotors();
+  WiFi.softAP(ANNIE_WIFI_SSID,ANNIE_WIFI_PASSWORD);
+  server.collectHeaders("X-Annie-Key");
+  server.on("/",HTTP_GET,[](){
+    server.send(200,"text/html",R"HTML(
+      <!doctype html><title>Annie legacy bench control</title>
+      <h2>Legacy bench control: no obstacle sensor</h2>
+      <input id="key" type="password" placeholder="Robot key">
+      <button onclick="move(.15,0)">Forward</button>
+      <button onclick="move(-.15,0)">Backward</button>
+      <button onclick="move(0,.2)">Left</button>
+      <button onclick="move(0,-.2)">Right</button>
+      <button onclick="fetch('/stop',{method:'POST',headers:headers()})">Stop</button>
+      <script>
+      function headers(){return {'X-Annie-Key':document.getElementById('key').value,'Content-Type':'application/json'}}
+      function move(l,a){fetch('/twist',{method:'POST',headers:headers(),body:JSON.stringify([l,a,.2])})}
+      </script>)HTML");
+  });
+  server.on("/stop",HTTP_POST,[](){
+    if (!authorized()) return;
+    stopMotors(); server.send(200,"application/json","{\"stopped\":true}");
+  });
+  server.on("/twist",HTTP_POST,[](){
+    if (!authorized()) return;
+#if !ANNIE_LEGACY_ENABLE_MOTION
+    server.send(403,"application/json","{\"error\":\"bench_motion_disabled\"}"); return;
+#else
+    JsonDocument doc;
+    if (server.arg("plain").length()>128 || deserializeJson(doc,server.arg("plain")) ||
+        !doc.is<JsonArray>() || doc.size()!=3 || !doc[0].is<float>() ||
+        !doc[1].is<float>() || !doc[2].is<float>()) {
+      stopMotors(); server.send(400,"application/json","{\"error\":\"bad_command\"}"); return;
+    }
+    float linear=doc[0], angular=doc[1], seconds=doc[2];
+    if (!isfinite(linear)||!isfinite(angular)||!isfinite(seconds)||fabsf(linear)>1||
+        fabsf(angular)>1||seconds<=0||seconds>2) {
+      stopMotors(); server.send(400,"application/json","{\"error\":\"outside_limits\"}"); return;
+    }
+    // Positive angular is LEFT for both browser and Python command rules.
+    float left=constrain(linear-angular,-1.f,1.f), right=constrain(linear+angular,-1.f,1.f);
+    setMotor(ENA,R1,R2,right); // ENA is RIGHT
+    setMotor(ENB,L1,L2,left);  // ENB is LEFT
+    deadline=millis()+(uint32_t)(seconds*1000); moving=true;
+    // Acknowledge acceptance immediately; never hold HTTP open until the move ends.
+    server.send(200,"application/json","{\"accepted\":true}");
+#endif
+  });
+  server.begin(); matrices.begin(); eyes.begin(&matrices);
+  eyes.setAnimation(MD_RobotEyes::E_NEUTRAL,true);
+}
 
-  // differential drive math
-  leftSpeed  = lin_i - ang_i;
-  rightSpeed = lin_i + ang_i;
-
-  // map to PWM (0–1023)
-  leftVal  = map(abs(leftSpeed),  0, 4000, 0, 1023);
-  rightVal = map(abs(rightSpeed), 0, 4000, 0, 1023);
-  leftVal  = max(leftVal,  800);  
-  rightVal = max(rightVal, 800);
-
-  // RIGHT motor dir
-  if (rightSpeed > 0) { digitalWrite(IN_1, HIGH); digitalWrite(IN_2, LOW); }
-  else if (rightSpeed < 0) { digitalWrite(IN_1, LOW); digitalWrite(IN_2, HIGH); }
-  else { digitalWrite(IN_1, LOW); digitalWrite(IN_2, LOW); }
-
-  // LEFT motor dir
-  if (leftSpeed > 0) { digitalWrite(IN_3, HIGH); digitalWrite(IN_4, LOW); }
-  else if (leftSpeed < 0) { digitalWrite(IN_3, LOW); digitalWrite(IN_4, HIGH); }
-  else { digitalWrite(IN_3, LOW); digitalWrite(IN_4, LOW); }
-
-  // apply PWM
-  analogWrite(ENA, abs(leftVal));
-  analogWrite(ENB, abs(rightVal));
-  Serial.printf("Drive L:%d R:%d for %.0f ms\n", leftVal, rightVal, secondsMoving * 1000);
-
-  // blocking delay
-  unsigned long start = millis();
-  while (millis() - start < (unsigned long)(secondsMoving * 1000.0)) {
-    server.handleClient();   // keep server responsive
-    E.runAnimation();        // keep eyes alive
+void loop() {
+  if (moving&&(int32_t)(millis()-deadline)>=0) stopMotors();
+  server.handleClient(); eyes.runAnimation();
+  if (millis()-blinkAt>2000) {
+    blink=!blink; blinkAt=millis();
+    eyes.setAnimation(blink?MD_RobotEyes::E_BLINK:MD_RobotEyes::E_NEUTRAL,true);
   }
-
-  // stop
-  analogWrite(ENA, 0);
-  analogWrite(ENB, 0);
-  Serial.println("Move complete");
+  yield();
 }

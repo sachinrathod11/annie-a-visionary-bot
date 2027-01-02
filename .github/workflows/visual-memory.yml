@@ -12,8 +12,24 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install 'numpy>=1.26,<3' 'Pillow>=10,<14' 'streamlit>=1.40,<2'
       - run: python -m unittest discover -s tests -v
-      - run: python -m compileall -q visual_memory robotics vision_app.py mind.py functions.py perf_test.py
+      - run: python -m compileall -q voice scripts visual_memory robotics vision_app.py mind.py functions.py perf_test.py
       - run: python -m robotics.demo
+  speech-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2
+      - run: python -m pip install -r requirements-voice.txt
+      - run: python -m pip check
+      - run: python -m scripts.check_audio_stack
   firmware:
     runs-on: ubuntu-latest
     strategy:
@@ -30,3 +46,6 @@ jobs:
       - run: arduino-cli lib install ArduinoJson@7.4.3 Adafruit_VL53L0X@1.2.5
       - run: cp "ESP Code/annie_guarded/local_config.example.h" "ESP Code/annie_guarded/local_config.h"
       - run: arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --build-property compiler.cpp.extra_flags=-DANNIE_HAS_VL53L0X=${{ matrix.range_sensor }} "ESP Code/annie_guarded"
+      - run: arduino-cli lib install MD_MAX72XX@3.5.1
+      - run: cp "ESP Code/bot_annie2/local_config.example.h" "ESP Code/bot_annie2/local_config.h"
+      - run: arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --build-property compiler.cpp.extra_flags=-DANNIE_LEGACY_ENABLE_MOTION=${{ matrix.range_sensor }} "ESP Code/bot_annie2"

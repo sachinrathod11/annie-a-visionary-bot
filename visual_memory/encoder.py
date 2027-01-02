@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 from threading import RLock
+import warnings
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -32,10 +33,16 @@ class ClipEncoder:
         self.lock = RLock()
         cache = Path(os.getenv("ANNIE_MODEL_CACHE", "data/model-cache"))
         cache.mkdir(parents=True, exist_ok=True)
-        self.model, _, self.preprocess = open_clip.create_model_and_transforms(
-            CLIP_MODEL, pretrained=CLIP_WEIGHTS, device=self.device,
-            cache_dir=str(cache), precision="fp16" if self.device.startswith("cuda") else "fp32",
-        )
+        self.fallback_reason = None
+        self._create = lambda device: open_clip.create_model_and_transforms(
+            CLIP_MODEL, pretrained=CLIP_WEIGHTS, device=device, cache_dir=str(cache),
+            precision="fp16" if device.startswith("cuda") else "fp32")
+        try:
+            self.model, _, self.preprocess = self._create(self.device)
+        except RuntimeError as error:
+            if not self._gpu_error(error):
+                raise
+            self._fallback(error)
         self.model.eval()
         self.tokenize = open_clip.get_tokenizer(CLIP_MODEL)
 
@@ -45,11 +52,43 @@ class ClipEncoder:
     def images(self, images) -> np.ndarray:
         """One bounded batch for a frame and a few object crops."""
         with self.lock, self.torch.inference_mode():
-            batch = self.torch.stack([self.preprocess(image) for image in images]).to(self.device)
-            value = self.model.encode_image(batch)
+            def encode():
+                # Preprocessing produces fp32, while CUDA weights may be fp16.
+                dtype = next(self.model.parameters()).dtype
+                batch = self.torch.stack([self.preprocess(image) for image in images]).to(
+                    device=self.device, dtype=dtype)
+                return self.model.encode_image(batch)
+            value = self._with_recovery(encode)
         return value.float().cpu().numpy()
 
     def text(self, text: str) -> np.ndarray:
         with self.lock, self.torch.inference_mode():
-            value = self.model.encode_text(self.tokenize([text]).to(self.device))
+            # Token IDs must remain integer even when model weights are fp16.
+            value = self._with_recovery(lambda: self.model.encode_text(self.tokenize([text]).to(self.device)))
         return value[0].float().cpu().numpy()
+
+    def _gpu_error(self, error):
+        return self.device.startswith("cuda") and any(word in str(error).lower() for word in (
+            "cuda", "cublas", "cudnn", "out of memory", "same dtype", "same type", "input type"))
+
+    def _fallback(self, error):
+        self.fallback_reason = str(error)
+        # Recreate fp32 weights instead of keeping a partially converted CUDA model.
+        self.model = None
+        try:
+            self.torch.cuda.empty_cache()
+        except RuntimeError:
+            pass
+        self.device = "cpu"
+        self.model, _, self.preprocess = self._create("cpu")
+        self.model.eval()
+        warnings.warn(f"CLIP fell back to CPU after GPU failure: {error}", RuntimeWarning)
+
+    def _with_recovery(self, function):
+        try:
+            return function()
+        except RuntimeError as error:
+            if not self._gpu_error(error):
+                raise
+            self._fallback(error)
+            return function()

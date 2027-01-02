@@ -1,13 +1,2 @@
-# =========================
-# Python (pip) dependencies
-# =========================
-
-faster-whisper
-numpy
-requests
-sounddevice
-scipy
-SpeechRecognition
-vosk
-ollama
-noisereduce
+# Compatibility entry point for the original voice stack.
+-r requirements-voice.txt

@@ -1,5 +1,7 @@
 # Annie — A Visionary Bot
 
+**Reliability update:** simple voice commands now use fixed rules, stop interrupts motion/chat, and voice can read the active camera session. GPU memory has dtype checks/CPU recovery; photo search also uses notes/detector labels. See [the audit fixes and exact retest steps](docs/RELIABILITY_AUDIT.md). These changes require local GPU/microphone validation; physical turns remain restricted by sensor coverage.
+
 This fork extends Annie with **live object detection**, **persistent visual memory**, **retrieval-augmented answers**, and a **feedback-trained regression ranker**. It targets CUDA gaming laptops, with a conservative RTX 3050 profile. Background workers keep perception, memory writing and language generation separate.
 
 Start with the [RTX 3050 setup, robot demonstration and hardware guide](docs/RTX3050_ROBOT.md). The earlier [memory-only/Mac guide](docs/VISUAL_MEMORY.md) remains available. The original robotics and voice project is described below.

@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import json
 import queue
+import sqlite3
 from threading import Event, Lock, Thread
 import time
 
@@ -79,17 +80,21 @@ class RobotSession:
         except Exception as error:
             self.update(stop_error=str(error))
 
-    def command(self, task, target=""):
-        if self.halt.is_set() or task not in ("face", "forward"):
-            raise ValueError("Start a working session and choose face or forward.")
+    def command(self, task, target="", duration=None):
+        if self.halt.is_set() or task not in ("face", "forward", "backward", "left", "right"):
+            raise ValueError("Start a working session and choose a supported motion.")
         if task == "face" and not target.strip():
             raise ValueError("Choose a supported target class.")
         if not self.robot.armed:
             raise ValueError("Arm the robot first.")
+        limit = 5 if task == "face" else 2
+        duration = limit if duration is None else duration
+        if not 0 < duration <= limit:
+            raise ValueError("Requested movement duration exceeds the task limit.")
         with self.lock:
             self.task, self.target = task, target.strip()
             # Bounded user request; no indefinitely renewed forward command.
-            self.task_until = time.monotonic() + (2 if task == "forward" else 5)
+            self.task_until = time.monotonic() + duration
 
     def _capture(self):
         camera = None
@@ -157,11 +162,12 @@ class RobotSession:
             self.fail(error)
 
     def _remember(self):
+        # Memory is not a safety sensor. Its failure must not kill camera/control workers.
         try:
             encoder = self.encoder_factory()
             if self.halt.is_set():
                 return
-            self.update(memory_ready=True)
+            self.update(memory_ready=True, memory_device=getattr(encoder, "device", "unknown"))
             while not self.halt.is_set():
                 try:
                     frame, detections, event_id = self.pending.get(timeout=.1)
@@ -195,6 +201,8 @@ class RobotSession:
                 images = [frame.image, *crops]
                 # Small batches, not unbounded accumulation of camera frames.
                 vectors = encoder.images(images)
+                self.update(memory_device=getattr(encoder, "device", "unknown"),
+                            memory_fallback=getattr(encoder, "fallback_reason", None))
                 captured_wall = datetime.fromtimestamp(
                     time.time() - max(0, time.monotonic() - frame.captured_at), timezone.utc).isoformat()
                 row, created = self.store.add(frame.image, vectors[0], encoder.model_id, self.location,
@@ -213,8 +221,11 @@ class RobotSession:
                     self.state["saved"] += int(created)
                     self.state["memory_ms"] = (time.perf_counter() - started) * 1000
         except Exception as error:
-            # Memory failure must stop motion too, but never silently lose the error.
-            self.fail(error)
+            self.update(memory_ready=False, memory_error=str(error))
+            try:
+                self.store.event("memory_worker_failed", {"error": str(error), "simulated": self.robot.simulated})
+            except sqlite3.Error:
+                pass  # State still exposes the error even if the database itself is unavailable.
 
     def _control(self):
         previous = None
@@ -245,6 +256,7 @@ class RobotSession:
                         self.robot.stop()
                     was_moving = decision.moving
                     self.update(reason=decision.reason, decision=decision.record(),
+                                control_at=now,
                                 range_m=reading.distance_m, range_valid=reading.valid,
                                 range_coverage=reading.coverage, armed=self.robot.armed)
                     if decision.reason != previous:
@@ -258,7 +270,7 @@ class RobotSession:
                             self._enqueue((Frame(-1, state["frame_at"], state["image"]),
                                            state["detections"], event_id))
                         previous = decision.reason
-                    if not decision.moving and task in ("forward", "face"):
+                    if not decision.moving and task != "watch":
                         with self.lock:
                             self.task = "watch"  # A fresh user command is required after a block.
                 except Exception as error:
