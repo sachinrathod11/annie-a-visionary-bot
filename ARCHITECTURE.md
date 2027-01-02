@@ -21,24 +21,27 @@ Typed question → OpenCLIP text embedding → cosine retrieval → optional rid
 
 ## High-level flow
 
-Mic → Speech Recognition → LLM → Action Parser → ESP → Motors
-                          ↓
-                        Piper TTS → Speakers
+Mic / typed input → fixed command router → interruptible motion/session worker
+                              ↓ chat/shape only
+                    LLM with bounded history → streamed text / optional Piper
+
+Voice `what do you see?` reads the same live camera snapshot. Simple moves/stop/exit never depend on LLM formatting. Shapes are validated simulation plans. Physical requests remain subject to guarded range/perception policy.
 
 ## Core files
 
 - mind.py
-  - Main control loop
-  - Handles listening, thinking, acting
+  - Import-safe CLI; simulation by default
+  - Delegates listening/conversation/motion to `voice/`
 
 - functions.py
   - listen(): speech-to-text
   - speak(): text-to-speech
-  - send_twist(): ESP communication
+  - Lazy `get_whisper_model()` / in-memory `transcribe_audio()`
 
-## What NOT to touch first
-- Core logic in mind.py
-- ESP communication format
+## Protocol boundary
+- `robotics/transport.py` talks to authenticated guarded `/motion`, `/stop`, `/arm` and `/status` endpoints.
+- The separate legacy eyes sketch uses keyed `/twist` for bench testing and is disabled by default.
+- The default voice entry point does not retry uncertain moves or send raw LLM replies to a motor endpoint.
 
 ## Good areas for beginners
 - improving prompt
@@ -80,10 +83,9 @@ This file contains reusable helper functions.
   - Plays audio using sounddevice
 
 ### Motion / ESP functions
-- `send_twist(lin, ang, dur)`
-  - Sends motion command to ESP via HTTP
-  - Non-blocking
+- `voice.agent.MotionWorker` handles cancellable command sequences and simulation.
+- `robotics.runtime.RobotSession` enforces task leases and sensor/camera freshness.
+- `functions.twist()` is a bounded simulation compatibility helper only.
 
-### Utility functions
-- `filter_text(text)`
-  - Cleans text before TTS
+### Speech filtering
+- `speak()` filters text before optional TTS; audio failure does not make the LLM a motor controller.

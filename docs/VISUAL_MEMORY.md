@@ -82,7 +82,7 @@ Credit the upstream Annie project for its existing robot, ESP8266 control, speec
 
 The original entry point remains `python mind.py`. Install `requirements.txt` plus its external audio dependencies and a compatible Piper executable/voice model if you want speech. That setup is optional for the visual-memory interface. Whisper now defaults to CPU/int8, which is supported on M1; it does not use Apple's MPS backend. NVIDIA users can set `ANNIE_WHISPER_DEVICE=cuda` and `ANNIE_WHISPER_COMPUTE=float16`.
 
-The existing firmware's movement timing, direction conventions, duration validation and HTTP retries have **not** been redesigned in this extension. Visual retrieval does not execute any LLM-generated action. Test hardware separately with supervised short movements before combining observation collection with travel. Location labels remain manual even when the robot moves.
+The first memory-only version retained the original firmware. The current [reliability update](RELIABILITY_AUDIT.md) fixes legacy bench timing/PWM/direction/authentication and replaces the old voice sender. Guarded sensor firmware remains the physical-control path. Visual retrieval never executes an LLM-generated action. Location labels remain manual even when the robot moves.
 
 ## Verification
 
