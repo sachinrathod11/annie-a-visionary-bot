@@ -43,7 +43,9 @@ bool clearFront() {
 
 void guardTick() {
   if (physicalStop()) { estop = true; armed = false; stopMotors(); }
-  if (moving && (!armed || estop || !clearFront() ||
+  // Losing clearance disarms the board; recovering the reading cannot resume motion.
+  if (armed && !clearFront()) { armed = false; stopMotors(); }
+  if (moving && (!armed || estop ||
       (int32_t)(millis() - moveUntil) >= 0 || (uint32_t)(millis() - commandAt) > WATCHDOG_MS)) {
     stopMotors();
   }
