@@ -1,5 +1,7 @@
 # Annie visual memory: M1 Mac quick start
 
+> This is the original memory-only guide. The primary target is now an RTX 3050 gaming PC: use [the updated perception/robotics guide](RTX3050_ROBOT.md). The interface defaults to `qwen2.5:3b`; select `bot_annie` to use the original model. Observations and generated answers now run in background jobs, and Live robot is an additional tab.
+
 This extension keeps the original Ollama/Mistral brain, voice controller and ESP8266 firmware. It adds a separate laptop interface that stores camera observations, retrieves image evidence using CLIP, asks the existing LLM about retrieved records, and learns relevance scores from feedback. It never sends motor commands.
 
 ## Install on your Mac

@@ -2,6 +2,10 @@
 
 ## Visual-memory extension
 
+The current CUDA profile adds `robotics/`: latest-frame capture → YOLO detection → scene-change gate → bounded memory writer (frame + object crops). A separate control worker checks sensor/perception freshness and clearance; the LLM cannot authorize motor output. `robotics/control.py` is a pure controller, `transport.py` supports explicit simulation and guarded ESP telemetry, and `runtime.py` coordinates the workers. Robot events link to observation evidence in SQLite. See [the hardware and RTX 3050 guide](docs/RTX3050_ROBOT.md).
+
+`visual_memory/jobs.py` prepares the encoder and handles background observation/streamed-answer tasks. `answers.py` supports Ollama and OpenAI-compatible local servers; an optional snapshot VLM is independent of control. `ESP Code/annie_guarded/` is a separate, nonblocking range-gated firmware; the legacy sketch and eyes are retained, with different pin usage documented in the guide.
+
 ```text
 Photo / webcam → OpenCLIP image embedding → SQLite + saved JPEG evidence
 Typed question → OpenCLIP text embedding → cosine retrieval → optional ridge reranking

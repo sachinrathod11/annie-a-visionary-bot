@@ -8,7 +8,6 @@ import ollama
 from functions import listen, speak, twist
 import requests
 import time
-from visual_memory.config import LLM_MODEL
 
 # ---- CONFIG ----
 CHK_VOICE = False
@@ -197,7 +196,7 @@ try:
             break
 
         stream = ollama.chat(
-            model=LLM_MODEL,
+            model=os.getenv("ANNIE_VOICE_MODEL", "bot_annie"),
             messages=[{'role': 'user', 'content': USER_PROMPT}],
             stream=True,
         )

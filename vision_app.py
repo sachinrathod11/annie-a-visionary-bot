@@ -4,8 +4,9 @@ import json
 import streamlit as st
 
 from visual_memory.answers import answer
-from visual_memory.config import EMBEDDING_ID, LLM_MODEL, MEMORY_DIR
-from visual_memory.encoder import ClipEncoder, load_image
+from visual_memory.config import EMBEDDING_ID, LLM_MODEL, MEMORY_DIR, LLM_BACKEND
+from visual_memory.encoder import load_image
+from visual_memory.jobs import Generation, executor, get_encoder, prepare_encoder, remember
 from visual_memory.learning import train
 from visual_memory.retrieval import search
 from visual_memory.store import MemoryStore
@@ -15,7 +16,47 @@ st.set_page_config(page_title="Annie · Visual Memory", page_icon="👁️", lay
 
 @st.cache_resource
 def encoder():
-    return ClipEncoder()
+    return get_encoder()
+
+
+@st.fragment(run_every=.5)
+def observation_status():
+    future = st.session_state.get("observation_future")
+    if future is None:
+        return
+    if not future.done():
+        st.info("Preparing visual memory in the background. You can continue using the interface.")
+    else:
+        try:
+            row, created, elapsed = future.result()
+            st.success(f"{'Saved' if created else 'Skipped duplicate'} · {row['id']} · {elapsed:.0f} ms")
+        except Exception as error:
+            st.error(str(error))
+
+
+@st.fragment(run_every=.5)
+def answer_status():
+    saved = st.session_state.get("search_result")
+    if saved is None or saved.get("generation") is None:
+        return
+    text, error, done = saved["generation"].snapshot()
+    st.write(text or "Generating an explanation; retrieved evidence is available below…")
+    if error:
+        st.warning("Language generation unavailable; image retrieval still works. " + error)
+
+
+@st.fragment(run_every=.5)
+def warmup_status():
+    future = st.session_state.get("warmup_future")
+    if future:
+        if not future.done():
+            st.info("Preparing CLIP weights… First use may download the model.")
+        else:
+            try:
+                future.result()
+                st.success("Memory encoder ready")
+            except Exception as error:
+                st.error(str(error))
 
 
 def run():
@@ -24,8 +65,15 @@ def run():
     with st.sidebar:
         st.header("Memory settings")
         directory = st.text_input("Memory folder", value=MEMORY_DIR)
-        model = st.text_input("Existing Ollama model", value=LLM_MODEL)
-        st.caption("Uses the original Mistral-based Annie model. No speech or motors are required here.")
+        model = st.text_input("Language model", value=LLM_MODEL)
+        backend = st.selectbox("Language backend", ["ollama", "openai"],
+                               index=0 if LLM_BACKEND == "ollama" else 1)
+        st.caption("RTX 3050 profile: small detector and CLIP; larger scene models run only on request. "
+                   "Set model to bot_annie to keep the original Mistral persona.")
+        future = st.session_state.get("warmup_future")
+        if st.button("Prepare memory encoder", disabled=future is not None and not future.done()):
+            st.session_state.warmup_future = executor().submit(prepare_encoder)
+        warmup_status()
         st.caption("Location is a manual label. Image matches are candidates, not proof of identity.")
     store = MemoryStore(directory)
     # Scope state to the selected database, preventing feedback from crossing stores.
@@ -34,7 +82,7 @@ def run():
         st.session_state.store_key = store_key
         st.session_state.pop("search_result", None)
 
-    observe, recall, improve = st.tabs(["Observe", "Recall", "Feedback & learning"])
+    observe, recall, improve, live = st.tabs(["Observe", "Recall", "Feedback & learning", "Live robot"])
     with observe:
         st.subheader("Save what Annie sees")
         location = st.text_input("Location label", value="Study area")
@@ -44,18 +92,16 @@ def run():
                     if source == "Upload image" else st.camera_input("Capture an observation"))
         if uploaded is not None:
             st.image(uploaded, width=500)
-        if st.button("Remember observation", disabled=uploaded is None, type="primary"):
+        force = st.checkbox("Save even if recently seen", value=False)
+        pending = st.session_state.get("observation_future")
+        if st.button("Remember observation", disabled=uploaded is None or (pending is not None and not pending.done()), type="primary"):
             try:
-                with st.spinner("Encoding and saving image; first use downloads CLIP weights…"):
-                    image = load_image(uploaded)
-                    enc = encoder()
-                    row, created = store.add(image, enc.image(image), enc.model_id, location, note)
-                if created:
-                    st.success(f"Saved {row['id']} at {row['observed_at']}")
-                else:
-                    st.info("Skipped a recent duplicate at the same location.")
+                image = load_image(uploaded)
+                st.session_state.observation_future = executor().submit(
+                    remember, directory, image, location, note, force)
             except Exception as error:
                 st.error(f"Observation could not be saved: {error}")
+        observation_status()
         st.markdown("**Recent observations**")
         for row in store.list(limit=8):
             with st.expander(f"{row['observed_at']} · {row['location']} · {row['id'][:8]}"):
@@ -67,12 +113,14 @@ def run():
         st.subheader("Ask about previous observations")
         with st.form("recall"):
             question = st.text_input("Question", placeholder="Have you seen a red bottle?")
-            places = sorted({row["location"] for row in store.list(model_id=EMBEDDING_ID)})
+            places = store.locations(EMBEDDING_ID)
             place = st.selectbox("Restrict to location", ["All locations", *places])
             threshold = st.slider("Minimum visual similarity", 0.0, 0.5, 0.20, 0.01)
             use_feedback = st.checkbox("Use trained ranking when available", value=True)
-            use_llm = st.checkbox("Ask Annie's Ollama model to summarize evidence", value=True)
-            submit = st.form_submit_button("Search memories", type="primary")
+            use_llm = st.checkbox("Ask language model to summarize evidence", value=True)
+            existing = st.session_state.get("search_result", {}).get("generation")
+            submit = st.form_submit_button("Search memories", type="primary",
+                disabled=existing is not None and not existing.snapshot()[2])
         st.caption("Similarity is not a probability. Calibrate the threshold on your own images.")
         if submit:
             try:
@@ -80,28 +128,16 @@ def run():
                     results = search(store, encoder(), question, min_similarity=threshold,
                                      location=None if place == "All locations" else place,
                                      use_feedback=use_feedback)
-                text, llm_error = "", None
-                if use_llm:
-                    try:
-                        with st.spinner("Annie is reading the retrieved records…"):
-                            text = answer(question, results, model=model)
-                    except Exception as error:
-                        llm_error = str(error)
                 st.session_state.search_result = {
-                    "question": question, "results": results, "text": text, "error": llm_error,
+                    "question": question, "results": results,
+                    "generation": Generation(answer, question, results, model=model, backend=backend) if use_llm else None,
                 }
             except Exception as error:
                 st.error(f"Search failed: {error}")
         saved = st.session_state.get("search_result")
         if saved:
             st.markdown(f"**Question:** {saved['question']}")
-            if saved["error"]:
-                st.warning("Ollama was unavailable. Retrieved evidence is still shown below. "
-                           "Check that Ollama is running and the configured Annie model exists.")
-                with st.expander("Ollama error"):
-                    st.text(saved["error"])
-            if saved["text"]:
-                st.write(saved["text"])
+            answer_status()
             if not saved["results"]:
                 st.info("No observations passed the threshold. This does not mean the object was never seen.")
             for row in saved["results"]:
@@ -112,6 +148,10 @@ def run():
                         st.write(f"**Possible match · {row['location']}**")
                         st.text(f"Observed: {row['observed_at']}\nEvidence ID: {row['id']}")
                         st.write(row["note"] or "No description supplied. Check the saved image.")
+                        metadata = json.loads(row.get("metadata", "{}"))
+                        if metadata:
+                            with st.expander("Perception / robot evidence"):
+                                st.json(metadata)
                         st.caption(f"Visual similarity: {row['similarity']:.3f} · Ranking score: {row['score']:.3f}")
                         with st.form(f"rate-{row['id']}"):
                             rating = st.radio("How relevant is this observation?", [0, 1, 2],
@@ -147,6 +187,9 @@ def run():
                        "toggle learned ranking off in Recall to compare. This is not a navigation metric.")
         st.download_button("Download feedback JSON", json.dumps(ratings, indent=2),
                            file_name="annie-feedback.json", mime="application/json")
+    with live:
+        from robotics.dashboard import render_live
+        render_live(directory)
 
 
 run()

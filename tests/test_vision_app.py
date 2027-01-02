@@ -30,7 +30,7 @@ class InterfaceTests(unittest.TestCase):
             row, _ = store.add(Image.new("RGB", (40, 40), "red"), [1, 0, 0],
                                EMBEDDING_ID, "Lab", "red bottle")
             with patch("visual_memory.config.MEMORY_DIR", directory), \
-                 patch("visual_memory.encoder.ClipEncoder", MockEncoder), \
+                 patch("visual_memory.jobs.get_encoder", return_value=MockEncoder()), \
                  patch("visual_memory.answers.answer", return_value="Possible match in Lab."):
                 app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "vision_app.py"))
                 app.run(timeout=20)
